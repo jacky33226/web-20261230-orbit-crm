@@ -133,3 +133,9 @@ export const messages = {
   permanent:
     '報價保留建立時的客戶與商機資料。|Quotes keep a snapshot of the customer and deal.|見積は作成時の顧客・商談情報を保持します。',
 }
+messages.checkRecipient =
+  '報價抬頭已變更，請核對下方新資料，確認後再儲存。|Quote details changed. Review the new recipient below, confirm and save again.|見積の宛先が変更されました。新しい内容を確認し、再度保存してください。'
+messages.acceptRecipient = '確認新抬頭|Confirm changes|新しい宛先を確認'
+messages.badUntil =
+  '報價期限不得早於建立日。|The quote cannot expire before its creation date.|見積の有効期限は作成日以降にしてください。'
+messages.recipient = '報價抬頭|Quote recipient|見積の宛先'

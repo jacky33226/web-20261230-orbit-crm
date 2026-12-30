@@ -273,8 +273,12 @@ function reports() {
   )}`
 }
 
-const show = (title, body, cls = '') =>
+// Dialogs remain open across external updates. Actions must use the version the user saw.
+let shown
+const show = (title, body, cls = '') => {
+  shown = data
   popup(title, body + '<p class="err" role="alert"></p>', t('close'), cls)
+}
 const label = (key, html) => `<label class="field">${t(key)}${html}</label>`
 const input = (key, value = '', type = 'text', required = true, attrs = '') =>
   label(
@@ -321,13 +325,26 @@ function totalQuote() {
     b.setAttribute('aria-label', t('remove') + ' · ' + t('item') + ' ' + (j + 1))
   })
 }
+function recipient(s, id) {
+  const d = find('deals', id, s)
+  const p = find('people', d.person, s)
+  return { company: p.company, contact: p.contact, title: d.title }
+}
+const recipientName = (r) => [r.company, r.contact, local(r.title)].join(' · ')
 function form(k, obj, opts = {}) {
-  editing = { k, obj }
+  editing = { k, obj, seen: data }
   const a = obj || {},
     idx = kinds.indexOf(k)
   const linkDeal = select(
     'deal',
-    data.deals.map((d) => [d.id, person(d).company + ' · ' + local(d.title)]),
+    k === 'quotes' && obj
+      ? [[a.deal, recipientName(a)]]
+      : data.deals.map((d) => [
+          d.id,
+          k === 'quotes'
+            ? recipientName(recipient(data, d.id))
+            : person(d).company + ' · ' + local(d.title),
+        ]),
     a.deal || opts.deal,
     !!obj && k === 'quotes',
   )
@@ -386,15 +403,28 @@ function form(k, obj, opts = {}) {
 <div class="actions">${k === 'tasks' && obj ? action('deleteTask:' + a.id, 'remove', 'trash-2', 'outline bad') : ''}${btn('close', t('cancel'), 'outline')}<button type="submit" class="primary">${i('check', 16)}${t('save')}</button></div></form>`,
     k === 'quotes' ? 'wide' : '',
   )
-  if (k === 'quotes') totalQuote()
+  if (k === 'quotes') {
+    totalQuote()
+    const target = $('select[name=deal]')
+    target.closest('label').insertAdjacentHTML('afterend', '<p class="recipient"></p>')
+    const display = () => {
+      $('.recipient').textContent = target.selectedOptions[0].textContent
+      $('.err', dialog).replaceChildren()
+      editing.pending = null
+    }
+    target.addEventListener('change', display)
+    display()
+  }
 }
 function verify(s, k, obj) {
+  if (!obj) throw Error('stale')
   const a = find(k, obj.id, s)
   if (!a || a.rev !== obj.rev) throw Error('stale')
   return a
 }
 async function save() {
-  const { k, obj } = editing
+  const { k, obj, seen } = editing
+  const editor = $('#editor')
   const v = Object.fromEntries(new FormData($('#editor')))
   const a = { ...obj, id: obj?.id || uid(), note: v.note.trim(), rev: (obj?.rev || 0) + 1 }
   if (k === 'people')
@@ -432,20 +462,28 @@ async function save() {
       s.people.some((p) => p.id !== a.id && p.company.toLowerCase() === a.company.toLowerCase())
     )
       throw Error('duplicate')
-    if (k === 'quotes' && !obj) {
-      const d = find('deals', a.deal, s),
-        p = find('people', d.person, s)
-      Object.assign(a, {
-        number: ++s.serial,
-        company: p.company,
-        contact: p.contact,
-        title: d.title,
-        created: day(),
-      })
+    if (k === 'deals') verify(s, 'people', find('people', a.person, seen))
+    if (k === 'tasks') {
+      const d = verify(s, 'deals', find('deals', a.deal, seen))
+      verify(s, 'people', find('people', d.person, seen))
+    }
+    if (k === 'quotes') {
+      const created = obj ? obj.created : day()
+      if (a.date < created) throw Error('badUntil')
+      if (!obj) {
+        const current = recipient(s, a.deal)
+        if (JSON.stringify(current) !== JSON.stringify(recipient(seen, a.deal))) {
+          throw Object.assign(Error('checkRecipient'), {
+            pending: { snapshot: s, id: a.deal, current, editor },
+          })
+        }
+        Object.assign(a, current, { created, number: ++s.serial })
+      }
     }
     if (obj) Object.assign(verify(s, k, obj), a)
     else s[k].unshift(a)
   })
+  if (!editor.isConnected || !dialog.open) return
   dismiss()
   if (k === 'quotes') preview(a)
   else if (k === 'people') client(a)
@@ -572,8 +610,19 @@ async function run(fn) {
   } catch (e) {
     const text = t(messages[e.message] ? e.message : 'failed')
     if (dialog.open && $('.err', dialog)) {
-      $('.err', dialog).textContent = text
-      $('.err', dialog).scrollIntoView({ block: 'nearest' })
+      const warning = $('.err', dialog)
+      warning.textContent = text
+      if (e.pending && e.pending.editor.isConnected) {
+        editing.pending = e.pending
+        warning.insertAdjacentHTML(
+          'beforeend',
+          '<p>' +
+            esc(recipientName(e.pending.current)) +
+            '</p>' +
+            action('acceptRecipient', 'acceptRecipient', 'check', 'outline'),
+        )
+      }
+      warning.scrollIntoView({ block: 'nearest' })
     } else toast(text)
   } finally {
     busy = false
@@ -590,7 +639,8 @@ async function act(a, x, id, b) {
       'wide',
     )
   if (a === 'create') return form(x)
-  if (a === 'edit') return form(x, find(x, id))
+  const source = b?.closest('dialog') ? shown : data
+  if (a === 'edit') return form(x, verify(data, x, find(x, id, source)))
   if (a === 'details') return details(find('deals', x))
   if (a === 'client') return client(find('people', x))
   if (a === 'quote') return preview(find('quotes', x))
@@ -599,10 +649,10 @@ async function act(a, x, id, b) {
   if (a === 'inStage') return form('deals', null, { stage: Number(x) })
   if (a === 'stage' || a === 'move') return move(inspected, Number(x ?? $('[name=stage]').value))
   if (a === 'toggle') {
-    const task = find('tasks', x)
+    const task = find('tasks', x, source)
     await commit((s) => {
       const a = verify(s, 'tasks', task)
-      a.done = !a.done
+      a.done = !task.done
       a.rev++
     })
     if (dialog.open) {
@@ -622,6 +672,20 @@ async function act(a, x, id, b) {
       s.tasks.splice(s.tasks.indexOf(task), 1)
     })
     return dismiss()
+  }
+  if (a === 'acceptRecipient') {
+    const target = $('select[name=deal]'),
+      pending = editing.pending
+    if (!pending || pending.id !== target.value) throw Error('stale')
+    editing.seen = pending.snapshot
+    target.innerHTML = options(
+      editing.seen.deals.map((d) => [d.id, recipientName(recipient(editing.seen, d.id))]),
+      pending.id,
+    )
+    target.dispatchEvent(new Event('change'))
+    target.scrollIntoView({ block: 'center' })
+    target.focus({ preventScroll: true })
+    return
   }
   if (a === 'addLine') {
     $('.qitems').insertAdjacentHTML('beforeend', line())
@@ -665,7 +729,7 @@ document.addEventListener('submit', (e) => {
   run(save)
 })
 document.addEventListener('input', (e) => {
-  if (e.target.closest('#editor')) $('.err', dialog).textContent = ''
+  if (e.target.closest('#editor') && !$('[data-act=acceptRecipient]')) $('.err', dialog).textContent = ''
   if (e.target.id === 'query') {
     query = e.target.value
     $('#content').innerHTML = content()

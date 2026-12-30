@@ -1362,3 +1362,16 @@ h2 + .table {
     margin-left: auto !important;
   }
 }
+.recipient {
+  margin: -4px 0 12px;
+  padding: 10px 13px;
+  background: var(--purple);
+  border-radius: var(--r);
+  color: #463594;
+  overflow-wrap: anywhere;
+}
+.err p {
+  margin: 6px 0 12px;
+  color: var(--ink);
+  font-weight: 550;
+}
